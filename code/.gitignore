@@ -6,4 +6,5 @@ log/
 *.pkl
 *.pt
 *.pth
+.venv/
 .DS_Store

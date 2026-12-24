@@ -1,4 +1,9 @@
 # -*- coding: UTF-8 -*-
+"""
+[DEPRECATED / EARLY EXPLORATION SCRIPT]
+Contains hardcoded preliminary GroceryCTR numbers from an earlier prototype.
+Superseded by analysis/plot_final_figures.py (reads CSVs strictly without hardcoded constants).
+"""
 import os
 import matplotlib
 matplotlib.use('Agg')

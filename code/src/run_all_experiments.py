@@ -1,8 +1,11 @@
 # -*- coding: UTF-8 -*-
 """
-Batch experiment runner for DARE reproduction in ReChorus.
-Runs main comparison, ablations, efficiency, and sensitivity experiments,
-parses AUC / LOG_LOSS from ReChorus output, and saves a summary CSV.
+[DEPRECATED / EARLY EXPLORATION SCRIPT]
+Superseded by:
+  - run_rigorous_suite.py   (94 main/ablation/efficiency/sensitivity runs)
+  - run_extra_baselines.py  (40 built-in DeepFM/DCNv2/FinalMLP/ETA/SDIM runs)
+
+Retained for historical completeness only; does NOT accept '--mode extra'.
 """
 import os
 import re

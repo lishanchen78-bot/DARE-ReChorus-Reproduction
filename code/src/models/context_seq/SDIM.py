@@ -85,8 +85,9 @@ class SDIMBase(ETABase):
 			target_emb_flatten = target_emb.view(-1,target_emb.size(-1))
 			sequence_emb_flatten = sequence_emb.unsqueeze(1).repeat(1,target_emb.size(1),1,1).view(
 	   					-1,sequence_emb.size(1),sequence_emb.size(2))
+			mask_flatten = mask.unsqueeze(1).repeat(1, target_emb.size(1), 1).view(-1, sequence_emb_flatten.size(1))
 			long_interest_emb_flatten = self.lsh_attention(self.random_rotations[idx], 
-													target_emb_flatten, sequence_emb_flatten)
+													target_emb_flatten, sequence_emb_flatten, mask=mask_flatten)
 			long_interest_emb = long_interest_emb_flatten.view(target_emb.shape) # batch * item num * embedding
 			feature_emb.append(long_interest_emb)
 		return feature_emb
@@ -113,22 +114,27 @@ class SDIMBase(ETABase):
 		return {'prediction':predictions}
 
 
-	def lsh_attention(self, random_rotations, target_item, history_sequence):
+	def lsh_attention(self, random_rotations, target_item, history_sequence, mask=None):
 		""" References
 		FuxiCTR - https://github.com/reczoo/FuxiCTR/blob/main/model_zoo/SDIM/src/SDIM.py
 		"""
 		if not self.reuse_hash:
 			random_rotations = torch.randn(target_item.size(1), self.num_hashes, 
 										   self.hash_bits, device=target_item.device)
-		target_bucket = self.lsh_hash(history_sequence, random_rotations)
-		sequence_bucket = self.lsh_hash(target_item.unsqueeze(1), random_rotations)
-		bucket_match = (sequence_bucket - target_bucket).permute(2, 0, 1) # num_hashes x B x seq_len
+		hist_bucket = self.lsh_hash(history_sequence, random_rotations)           # [B, L, H]
+		tgt_bucket = self.lsh_hash(target_item.unsqueeze(1), random_rotations)    # [B, 1, H]
+		bucket_match = (tgt_bucket - hist_bucket).permute(2, 0, 1)                # [H, B, L]
 		collide_mask = (bucket_match == 0).float()
-		hash_index, collide_index = torch.nonzero(collide_mask.flatten(start_dim=1), as_tuple=True)
-		offsets = collide_mask.sum(dim=-1).long().flatten().cumsum(dim=0)
-		attn_out = fn.embedding_bag(collide_index, history_sequence.view(-1, target_item.size(1)), 
-								   offsets, mode='sum') # (num_hashes x B) x d
-		attn_out = attn_out.view(self.num_hashes, -1, target_item.size(1)).mean(dim=0) # B x d
+		if mask is not None:
+			collide_mask = collide_mask * mask.float().unsqueeze(0)
+		counts = collide_mask.sum(dim=-1).long().flatten()                        # [H*B]
+		offsets = torch.zeros_like(counts)
+		if counts.numel() > 1:
+			offsets[1:] = counts[:-1].cumsum(dim=0)
+		_, collide_index = torch.nonzero(collide_mask.flatten(start_dim=1), as_tuple=True)
+		attn_out = fn.embedding_bag(collide_index, history_sequence.reshape(-1, target_item.size(1)), 
+								   offsets, mode='sum')                           # [H*B, D]
+		attn_out = attn_out.view(self.num_hashes, -1, target_item.size(1)).mean(dim=0) # [B, D]
 		return attn_out
 
 class SDIMCTR(ContextSeqCTRModel, SDIMBase):

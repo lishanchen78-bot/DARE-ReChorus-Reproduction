@@ -42,6 +42,8 @@ class DAREBase(object):
                             help='Hidden layer sizes of the prediction MLP.')
         parser.add_argument('--time_interval_mode', type=int, default=0,
                             help='Innovation (DARE-TI): 0=off, 1=interval_emb+decay, 2=interval_emb_only, 3=decay_only.')
+        parser.add_argument('--time_unit_sec', type=float, default=0.0,
+                            help='Seconds per raw timestamp unit (0 = auto-detect, e.g. 1.0 for ML_1MCTR, 1000.0 for MINDCTR).')
         return parser
 
     def _define_init(self, args, corpus):
@@ -63,15 +65,43 @@ class DAREBase(object):
         self.use_aux_loss = bool(args.use_aux_loss)
         self.aux_weight = args.aux_weight
         self.time_interval_mode = args.time_interval_mode
+        self.time_unit_sec = self._resolve_time_unit_sec(getattr(args, 'time_unit_sec', 0.0), corpus)
         self.dnn_layers = eval(args.dnn_layers) if isinstance(args.dnn_layers, str) else args.dnn_layers
 
         if not self.decouple and self.attn_dim != self.repr_dim:
             self.attn_dim = self.repr_dim
 
         self._define_params_dare()
+        if self.has_ti_emb or self.has_ti_decay:
+            print(f'[DARE-TI] dataset={getattr(corpus, "dataset", "?")} | time_unit_sec={self.time_unit_sec}', flush=True)
         self.apply(self.init_weights)
         if hasattr(self, 'ti_decay_alpha'):
             nn.init.constant_(self.ti_decay_alpha, -1.0)  # softplus(-1.0) ~= 0.31
+
+    @staticmethod
+    def _resolve_time_unit_sec(explicit_val, corpus):
+        if explicit_val is not None and float(explicit_val) > 0:
+            return float(explicit_val)
+        try:
+            tr = corpus.data_df['train']
+            t_col = tr['time']
+            t_max = float(t_col.max())
+            t_min = float(t_col.min())
+            if 'c_day_f' in tr.columns:
+                d_span = float(tr['c_day_f'].max() - tr['c_day_f'].min())
+                if d_span >= 1.0 and (t_max - t_min) > 0:
+                    est_sec = 86400.0 / ((t_max - t_min) / d_span)
+                    if 1e5 <= t_max < 1e8 and 500.0 <= est_sec <= 2000.0:
+                        return 1000.0
+                    if 1e8 <= t_max < 1e11 and 0.5 <= est_sec <= 2.0:
+                        return 1.0
+                    if t_max >= 1e11 and 5e-4 <= est_sec <= 2e-3:
+                        return 1e-3
+            if 1e5 <= t_max < 1e8:
+                return 1000.0
+        except Exception:
+            pass
+        return 1.0
 
     def _build_emb_table(self, features, dim):
         table = nn.ModuleDict()
@@ -240,7 +270,7 @@ class DAREBase(object):
         if (self.has_ti_emb or self.has_ti_decay) and ('time' in feed_dict and 'history_times' in feed_dict):
             t_now = feed_dict['time'].float().view(batch_size, 1).repeat(1, item_num).view(BN, 1)
             t_his = feed_dict['history_times'].float().unsqueeze(1).repeat(1, item_num, 1).view(BN, max_len)
-            dt_sec = (t_now - t_his).clamp(min=0.0)
+            dt_sec = (t_now - t_his).clamp(min=0.0) * self.time_unit_sec
 
         if self.has_ti_emb:
             if dt_sec is not None:

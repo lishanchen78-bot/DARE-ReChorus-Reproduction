@@ -136,7 +136,7 @@ def run_job(corpus, dataset_name, suite, tag, emb_size, seed, model_key, extra_c
 
     # Reload best dev checkpoint (already done inside runner.train, verify)
     if os.path.exists(ckpt_path):
-        model.load_state_dict(torch.load(ckpt_path, map_location=args.device))
+        model.load_state_dict(torch.load(ckpt_path, map_location=args.device, weights_only=True))
 
     dev_res = runner.evaluate(data_dict['dev'], runner.topk, runner.metrics)
     test_res = runner.evaluate(data_dict['test'], runner.topk, runner.metrics)
@@ -163,7 +163,7 @@ def run_job(corpus, dataset_name, suite, tag, emb_size, seed, model_key, extra_c
         'infer_ms_per_batch': round(lat_ms, 3),
         'n_params': n_params,
         'ti_alpha': round(alpha_val, 5) if alpha_val >= 0 else '',
-        'ckpt': ckpt_path,
+        'ckpt': os.path.relpath(ckpt_path, os.path.abspath(os.path.join(SRC_DIR, '..'))).replace('\\', '/'),
     }
 
 
@@ -235,21 +235,32 @@ def main():
     logging.basicConfig(level=logging.WARNING)
     parser = argparse.ArgumentParser()
     parser.add_argument('--datasets', type=str, default='ML_1MCTR,MINDCTR')
+    parser.add_argument('--out_csv', type=str, default=OUT_CSV,
+                        help='Path to output summary CSV (default: ../rigorous_results.csv).')
+    parser.add_argument('--overwrite', action='store_true',
+                        help='Ignore existing rows in out_csv and rerun all jobs from scratch.')
+    parser.add_argument('--epochs', type=int, default=8)
+    parser.add_argument('--early_stop', type=int, default=2)
     a = parser.parse_args()
 
+    out_csv = os.path.abspath(a.out_csv)
+    os.makedirs(os.path.dirname(out_csv), exist_ok=True)
     done_keys = set()
     fieldnames = [
         'suite', 'dataset', 'emb_size', 'model', 'seed',
         'dev_AUC', 'dev_LOG_LOSS', 'test_AUC', 'test_LOG_LOSS',
         'train_s', 'infer_ms_per_batch', 'n_params', 'ti_alpha', 'ckpt'
     ]
-    if os.path.exists(OUT_CSV):
-        with open(OUT_CSV, 'r', encoding='utf-8') as f:
+    if (not a.overwrite) and os.path.exists(out_csv):
+        with open(out_csv, 'r', encoding='utf-8') as f:
             for r in csv.DictReader(f):
                 done_keys.add((r['dataset'], r['suite'], r['model'], int(r['emb_size']), int(r['seed'])))
+        if done_keys:
+            print(f'[Resume] Loaded {len(done_keys)} completed jobs from {out_csv}. Pass --overwrite to rerun all.', flush=True)
 
-    write_header = not os.path.exists(OUT_CSV)
-    with open(OUT_CSV, 'a', newline='', encoding='utf-8') as f:
+    mode = 'w' if (a.overwrite or not os.path.exists(out_csv)) else 'a'
+    write_header = (mode == 'w')
+    with open(out_csv, mode, newline='', encoding='utf-8') as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         if write_header:
             writer.writeheader()
@@ -257,6 +268,8 @@ def main():
 
         for ds in a.datasets.split(','):
             ds = ds.strip()
+            if not ds:
+                continue
             corpus = load_corpus_cached(ds)
             jobs = build_jobs_for_dataset(ds)
             print(f'=== Dataset {ds}: {len(jobs)} total jobs ===', flush=True)
@@ -265,7 +278,8 @@ def main():
                 if key in done_keys:
                     print(f'[{idx}/{len(jobs)}] SKIP (already done): {key}', flush=True)
                     continue
-                res = run_job(corpus, ds, suite, tag, emb, seed, mkey, cli)
+                res = run_job(corpus, ds, suite, tag, emb, seed, mkey, cli,
+                              epochs=a.epochs, early_stop=a.early_stop)
                 writer.writerow(res)
                 f.flush()
                 print(

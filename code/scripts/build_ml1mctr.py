@@ -1,8 +1,8 @@
 # -*- coding: UTF-8 -*-
-"""Rebuild the ReChorus ML_1MCTR dataset exactly as in data/MovieLens_1M/MovieLens-1M.ipynb (CTR part)."""
+"""Rebuild the ReChorus ML_1MCTR dataset exactly as in MovieLens-1M.ipynb (CTR part, enforced UTC timezone -> 983,644/5,378/5,180)."""
 import os
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 import pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,7 +19,7 @@ with open(os.path.join(RAW, 'ratings.dat'), encoding='latin-1') as F:
         line = line.strip().split('::')
         if len(line) < 4:
             continue
-        uid, iid, rating, time = line[0], line[1], float(line[2]), float(line[3])
+        uid, iid, rating, time = int(line[0]), int(line[1]), float(line[2]), float(line[3])
         label = 1 if rating >= 4 else 0
         interactions.append([uid, time, iid, label])
         if label == 1:
@@ -49,7 +49,7 @@ print('5-core interactions: %d, users: %d, items: %d' % (len(interactions), len(
 
 # 3. situation features
 df = pd.DataFrame(interactions, columns=['user_id', 'time', 'news_id', 'label'])
-df['timestamp'] = [datetime.fromtimestamp(t) for t in df['time']]
+df['timestamp'] = [datetime.fromtimestamp(t, tz=timezone.utc) for t in df['time']]
 df['hour'] = df['timestamp'].apply(lambda x: x.hour)
 df['weekday'] = df['timestamp'].apply(lambda x: x.weekday())
 df['date'] = df['timestamp'].apply(lambda x: x.date())
@@ -137,7 +137,7 @@ item_meta = pd.read_csv(os.path.join(RAW, 'movies.dat'), sep='::', names=['movie
 item_meta['movieId'] = item_meta['movieId'].astype(int)
 seen_items = set(int(x) for x in ctr['news_id'].unique())
 item_sel = item_meta.loc[item_meta['movieId'].isin(seen_items)].copy()
-item_sel['item_id'] = item_sel['movieId'].apply(lambda x: item2newid[str(x)])
+item_sel['item_id'] = item_sel['movieId'].apply(lambda x: item2newid[int(x)])
 genres2id = dict(zip(sorted(item_sel['genres'].unique()), range(1, item_sel['genres'].nunique() + 1)))
 item_sel['i_genre_c'] = item_sel['genres'].apply(lambda x: genres2id[x])
 title2id = dict(zip(sorted(item_sel['title'].unique()), range(1, item_sel['title'].nunique() + 1)))

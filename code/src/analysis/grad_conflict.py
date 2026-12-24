@@ -45,7 +45,9 @@ def merge_twin_grads(model):
 
 
 def analyze_gradients(dataset_name='ML_1MCTR', emb_size=16, batch_size=2048,
-                      warmup_steps=50, measure_steps=200, out_dir='../../figures'):
+                      warmup_steps=50, measure_steps=200, out_dir=None):
+    if out_dir is None:
+        out_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../figures'))
     os.makedirs(out_dir, exist_ok=True)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     data_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../data'))
@@ -182,5 +184,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--dataset', default='ML_1MCTR')
     parser.add_argument('--emb_size', type=int, default=16)
+    parser.add_argument('--out_dir', type=str,
+                        default=os.path.abspath(os.path.join(os.path.dirname(__file__), '../../figures')))
     a = parser.parse_args()
-    analyze_gradients(a.dataset, emb_size=a.emb_size)
+    analyze_gradients(a.dataset, emb_size=a.emb_size, out_dir=a.out_dir)

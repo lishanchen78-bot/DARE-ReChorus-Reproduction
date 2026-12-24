@@ -127,7 +127,9 @@ def get_din_scores(din_model, batch):
     return s
 
 
-def run_retrieval_eval(dataset_name='ML_1MCTR', emb_size=16, ckpt_map=None, out_dir='../../figures'):
+def run_retrieval_eval(dataset_name='ML_1MCTR', emb_size=16, ckpt_map=None, out_dir=None, save_json=None):
+    if out_dir is None:
+        out_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../figures'))
     os.makedirs(out_dir, exist_ok=True)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     data_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../data'))
@@ -193,7 +195,7 @@ def run_retrieval_eval(dataset_name='ML_1MCTR', emb_size=16, ckpt_map=None, out_
             da.dropout = 0.2 if dataset_name == 'ML_1MCTR' else 0.0
             da.l2 = 1e-6
             m = DARECTR(da, corpus).to(device)
-        m.load_state_dict(torch.load(ckpt, map_location=device))
+        m.load_state_dict(torch.load(ckpt, map_location=device, weights_only=True))
         m.eval()
         models[label] = (mtype, m)
 
@@ -261,9 +263,22 @@ def run_retrieval_eval(dataset_name='ML_1MCTR', emb_size=16, ckpt_map=None, out_
                         heat_records[label].append(probs[idxs])
 
     print(f'\n=== Retrieval NDCG@K on {dataset_name} ===')
+    summary = {}
     for label in models:
-        row_str = ', '.join(f'NDCG@{k}={np.mean(ndcg_records[label][k]):.4f}' for k in ks)
+        summary[label] = {f'NDCG@{k}': round(float(np.mean(ndcg_records[label][k])), 5) for k in ks}
+        row_str = ', '.join(f'NDCG@{k}={summary[label][f"NDCG@{k}"]:.4f}' for k in ks)
         print(f'  {label:15s}: {row_str}')
+    if save_json:
+        import json
+        os.makedirs(os.path.dirname(os.path.abspath(save_json)), exist_ok=True)
+        payload = {}
+        if os.path.exists(save_json):
+            with open(save_json, 'r', encoding='utf-8') as f:
+                payload = json.load(f)
+        payload[f'{dataset_name}_emb{emb_size}'] = summary
+        with open(save_json, 'w', encoding='utf-8') as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+        print('Saved NDCG JSON to', save_json)
 
     # Plot Retrieval NDCG@K curve (Paper Fig. 9a)
     palette = {
@@ -346,3 +361,44 @@ def run_retrieval_eval(dataset_name='ML_1MCTR', emb_size=16, ckpt_map=None, out_
         fig.savefig(hm_file, dpi=240)
         plt.close(fig)
         print('Saved', hm_file)
+
+
+def default_ckpt_map(dataset_name, emb_size=16, seed=0):
+    ckpt_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../model/rigorous'))
+    din_att = '[64]' if dataset_name == 'ML_1MCTR' else '[64,64]'
+    din_dnn = '[256,64]' if dataset_name == 'ML_1MCTR' else '[64]'
+    return {
+        'DARE-TI': ('DARE', ['--decouple', '1', '--time_interval_mode', '1'],
+                    os.path.join(ckpt_dir, f'{dataset_name}__main{emb_size}__DARE_TI__emb{emb_size}__s{seed}.pt')),
+        'DARE': ('DARE', ['--decouple', '1', '--time_interval_mode', '0'],
+                 os.path.join(ckpt_dir, f'{dataset_name}__main{emb_size}__DARE__emb{emb_size}__s{seed}.pt')),
+        'TWIN-4E': ('DARE', ['--decouple', '1', '--four_emb', '1'],
+                    os.path.join(ckpt_dir, f'{dataset_name}__ablation__TWIN_4E__emb{emb_size}__s{seed}.pt')),
+        'TWIN': ('DARE', ['--decouple', '0', '--time_interval_mode', '0'],
+                 os.path.join(ckpt_dir, f'{dataset_name}__main{emb_size}__TWIN__emb{emb_size}__s{seed}.pt')),
+        'DIN': ('DIN', {'att_layers': din_att, 'dnn_layers': din_dnn},
+                os.path.join(ckpt_dir, f'{dataset_name}__main{emb_size}__DIN_200__emb{emb_size}__s{seed}.pt')),
+        'TWIN w/ proj.': ('DARE', ['--decouple', '0', '--proj', '1'],
+                          os.path.join(ckpt_dir, f'{dataset_name}__ablation__TWIN_proj__emb{emb_size}__s{seed}.pt')),
+    }
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Evaluate GSU search-stage retrieval NDCG@K and heatmap.')
+    parser.add_argument('--dataset', type=str, default='ML_1MCTR')
+    parser.add_argument('--emb_size', type=int, default=16)
+    parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--out_dir', type=str,
+                        default=os.path.abspath(os.path.join(os.path.dirname(__file__), '../../figures')))
+    parser.add_argument('--save_json', type=str, default=None,
+                        help='Optional path to save/merge computed NDCG@K values as JSON.')
+    args = parser.parse_args()
+    cmap = default_ckpt_map(args.dataset, emb_size=args.emb_size, seed=args.seed)
+    existing = {k: v for k, v in cmap.items() if os.path.exists(v[2])}
+    if not existing:
+        raise FileNotFoundError(
+            f'No checkpoints found in model/rigorous/ for {args.dataset} (emb={args.emb_size}, seed={args.seed}). '
+            f'Please run: python run_rigorous_suite.py --datasets {args.dataset}'
+        )
+    run_retrieval_eval(dataset_name=args.dataset, emb_size=args.emb_size, ckpt_map=cmap,
+                       out_dir=args.out_dir, save_json=args.save_json)

@@ -39,7 +39,9 @@ def binary_mi(x, y):
 
 
 def compute_heatmaps(dataset_name='ML_1MCTR', emb_size=64, max_rel_pos=10, top_k_cats=8,
-                     twin_ckpt=None, dare_ckpt=None, out_dir='../../figures'):
+                     twin_ckpt=None, dare_ckpt=None, out_dir=None):
+    if out_dir is None:
+        out_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../figures'))
     os.makedirs(out_dir, exist_ok=True)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     data_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../data'))
@@ -70,13 +72,13 @@ def compute_heatmaps(dataset_name='ML_1MCTR', emb_size=64, max_rel_pos=10, top_k
     args.decouple = 0
     twin = DARECTR(args, corpus).to(device)
     if twin_ckpt and os.path.exists(twin_ckpt):
-        twin.load_state_dict(torch.load(twin_ckpt, map_location=device))
+        twin.load_state_dict(torch.load(twin_ckpt, map_location=device, weights_only=True))
     twin.eval()
 
     args.decouple = 1
     dare = DARECTR(args, corpus).to(device)
     if dare_ckpt and os.path.exists(dare_ckpt):
-        dare.load_state_dict(torch.load(dare_ckpt, map_location=device))
+        dare.load_state_dict(torch.load(dare_ckpt, map_location=device, weights_only=True))
     dare.eval()
 
     ds = DARECTR.Dataset(dare, corpus, 'test')
@@ -193,5 +195,8 @@ if __name__ == '__main__':
     parser.add_argument('--emb_size', type=int, default=16)
     parser.add_argument('--twin_ckpt', default=None)
     parser.add_argument('--dare_ckpt', default=None)
+    parser.add_argument('--out_dir', type=str,
+                        default=os.path.abspath(os.path.join(os.path.dirname(__file__), '../../figures')))
     args = parser.parse_args()
-    compute_heatmaps(args.dataset, emb_size=args.emb_size, twin_ckpt=args.twin_ckpt, dare_ckpt=args.dare_ckpt)
+    compute_heatmaps(args.dataset, emb_size=args.emb_size, twin_ckpt=args.twin_ckpt,
+                     dare_ckpt=args.dare_ckpt, out_dir=args.out_dir)

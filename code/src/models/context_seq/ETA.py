@@ -191,6 +191,8 @@ class ETABase(object):
 			topk_emb, topk_mask = self.topk_retrieval(self.random_rotations[idx], 
                                              target_emb_flatten, sequence_emb_flatten, mask_flatten, self.retrieval_k)
 			long_interest_emb_flatten = self.long_attention[idx](target_emb_flatten, topk_emb, topk_mask)
+			has_long = (mask_flatten.sum(dim=-1, keepdim=True) > 0).float()
+			long_interest_emb_flatten = long_interest_emb_flatten * has_long
 			long_interest_emb = long_interest_emb_flatten.view(target_emb.shape)
 			
 			feature_emb.append(long_interest_emb)
@@ -255,17 +257,23 @@ class ETABase(object):
 			FxiCTR - https://github.com/reczoo/FuxiCTR/blob/main/model_zoo/ETA/src/ETA.py
 		"""
 		if not self.reuse_hash:
-			random_rotations = torch.randn(target_item.size(1), self.hash_bits, device=target_item.device)
-		target_hash = self.lsh_hash(history_sequence, random_rotations) # B * num_item, his_lens), hash_bits
-		sequence_hash = self.lsh_hash(target_item.unsqueeze(1), random_rotations)
-		hash_sim = -torch.abs(sequence_hash - target_hash).sum(dim=-1)
-		hash_sim = hash_sim.masked_fill_(mask.float() == 0, -self.hash_bits)
+			random_rotations = torch.randn(target_item.size(1), self.num_hashes, self.hash_bits, device=target_item.device)
+		hist_bits = self.lsh_bits(history_sequence, random_rotations)          # [B*num_item, L, H, T]
+		tgt_bits = self.lsh_bits(target_item.unsqueeze(1), random_rotations)   # [B*num_item, 1, H, T]
+		# Exact Hamming similarity (number of matching sign bits) in [0, H*T]
+		hash_sim = (hist_bits == tgt_bits).float().sum(dim=(-1, -2))
+		hash_sim = hash_sim.masked_fill(mask.float() == 0, -1e9)
 		topk = min(topk, hash_sim.shape[1])
 		topk_index = hash_sim.topk(topk, dim=1, largest=True, sorted=True)[1]
 		topk_emb = torch.gather(history_sequence, 1, 
                                 topk_index.unsqueeze(-1).expand(-1, -1, history_sequence.shape[-1]))
 		topk_mask = torch.gather(mask, 1, topk_index)
 		return topk_emb, topk_mask
+
+	def lsh_bits(self, vecs, random_rotations):
+		"""Return binary sign-hash bits in {0, 1} with shape [B, seq_len, num_hashes, hash_bits]."""
+		rotated_vecs = torch.einsum("bld,dht->blht", vecs, random_rotations)
+		return torch.relu(torch.sign(rotated_vecs))
 
 	def lsh_hash(self, vecs, random_rotations):
 		""" Reference:
@@ -274,8 +282,7 @@ class ETABase(object):
 			Input: vecs (shape B x seq_len x d)
 			Output: hash_bucket (shape B x seq_len x num_hashes)
 		"""
-		rotated_vecs = torch.einsum("bld,dht->blht", vecs, random_rotations) # B x seq_len x num_hashes x hash_bits
-		hash_code = torch.relu(torch.sign(rotated_vecs))
+		hash_code = self.lsh_bits(vecs, random_rotations)
 		hash_bucket = torch.matmul(hash_code, self.powers_of_two.unsqueeze(-1)).squeeze(-1)
 		return hash_bucket
 
