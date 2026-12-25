@@ -1,5 +1,6 @@
 # -*- coding: UTF-8 -*-
 """Rebuild the ReChorus ML_1MCTR dataset exactly as in MovieLens-1M.ipynb (CTR part, enforced UTC timezone -> 983,644/5,378/5,180)."""
+import hashlib
 import os
 import json
 from datetime import datetime, timezone
@@ -81,19 +82,20 @@ df['day'] = (df['date'] - min_date).apply(lambda x: x.days)
 
 # 4. rename & re-id
 ctr = df.copy()
-ctr.rename(columns={'hour': 'c_hour_c', 'weekday': 'c_weekday_c', 'period': 'c_period_c',
-                    'day': 'c_day_f', 'user_id': 'original_user_id'}, inplace=True)
+ctr = ctr.rename(columns={'hour': 'c_hour_c', 'weekday': 'c_weekday_c', 'period': 'c_period_c',
+                          'day': 'c_day_f', 'user_id': 'original_user_id'})
 user2newid = dict(zip(sorted(ctr['original_user_id'].unique()),
                       range(1, ctr['original_user_id'].nunique() + 1)))
 ctr['user_id'] = ctr['original_user_id'].apply(lambda x: user2newid[x])
 item2newid = dict(zip(sorted(ctr['news_id'].unique()),
                       range(1, ctr['news_id'].nunique() + 1)))
 ctr['item_id'] = ctr['news_id'].apply(lambda x: item2newid[x])
-ctr.sort_values(by=['user_id', 'time'], inplace=True)
-ctr = ctr.reset_index(drop=True)
+ctr = ctr.sort_values(by=['user_id', 'time']).reset_index(drop=True)
 
-json.dump({int(k): v for k, v in user2newid.items()}, open(os.path.join(CTR_PATH, 'user2newid.json'), 'w'))
-json.dump({int(k): v for k, v in item2newid.items()}, open(os.path.join(CTR_PATH, 'item2newid.json'), 'w'))
+with open(os.path.join(CTR_PATH, 'user2newid.json'), 'w', encoding='utf-8') as f_u:
+    json.dump({int(k): v for k, v in user2newid.items()}, f_u)
+with open(os.path.join(CTR_PATH, 'item2newid.json'), 'w', encoding='utf-8') as f_i:
+    json.dump({int(k): v for k, v in item2newid.items()}, f_i)
 
 # 5. chronological split
 split1 = ctr['c_day_f'].max() * 0.8
@@ -144,5 +146,15 @@ title2id = dict(zip(sorted(item_sel['title'].unique()), range(1, item_sel['title
 item_sel['i_title_c'] = item_sel['title'].apply(lambda x: title2id[x])
 item_sel[['item_id', 'i_genre_c', 'i_title_c']].to_csv(os.path.join(CTR_PATH, 'item_meta.csv'), sep='\t', index=False)
 
-print('users', ctr['user_id'].nunique(), 'items', ctr['item_id'].nunique(), 'genres', item_sel['i_genre_c'].nunique())
+active_users = set(train['user_id']) | set(val_sel['user_id']) | set(test_sel['user_id'])
+max_uid = int(max(active_users))
+missing_uids = sorted(set(range(1, max_uid + 1)) - active_users)
+print(f'pre-split renumbered users: {ctr["user_id"].nunique()}, '
+      f'active users (train+dev+test): {len(active_users)}, max(user_id): {max_uid}, missing IDs: {missing_uids}')
+print('items', ctr['item_id'].nunique(), 'genres', item_sel['i_genre_c'].nunique())
+for fn in ('train.csv', 'dev.csv', 'test.csv', 'item_meta.csv'):
+    fp = os.path.join(CTR_PATH, fn)
+    with open(fp, 'rb') as fh:
+        raw_bytes = fh.read()
+    print(f'  {fn}: size={len(raw_bytes)} md5={hashlib.md5(raw_bytes).hexdigest()} sha256={hashlib.sha256(raw_bytes).hexdigest()}')
 print('saved to', CTR_PATH)

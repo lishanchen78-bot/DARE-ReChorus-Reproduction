@@ -40,12 +40,12 @@ def find_info(result: List[str]) -> dict:
     for line in result:
         if line.startswith(prefix + 'Best Iter(dev)'):
             line = line.replace(' ', '')
-            p = re.compile('BestIter\(dev\)=(\d*)')
+            p = re.compile(r'BestIter\(dev\)=(\d*)')
             info['Best Iter'] = p.search(line).group(1)
-            p = re.compile('\[([\d\.]+)s\]')
+            p = re.compile(r'\[([\d\.]+)s\]')
             info['Time'] = p.search(line).group(1)
         elif line.startswith(prefix + 'Test After Training:'):
-            p = re.compile('\(([\w@:\.\d,]+)\)')
+            p = re.compile(r'\(([\w@:\.\d,]+)\)')
             info['Test'] = p.search(line).group(1)
     return info
 
@@ -77,7 +77,7 @@ def main():
         cmd = cmd.strip()
         if cmd == '' or cmd.startswith('#') or cmd.startswith('export'):
             continue
-        p = re.compile('--model_name (\w+)')
+        p = re.compile(r'--model_name (\w+)')
         model_name = p.search(cmd).group(1)
 
         # Repeat experiments

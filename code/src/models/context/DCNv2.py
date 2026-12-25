@@ -94,7 +94,7 @@ class DCNv2Base(DCNBase):
 		return x_l
 
 	def cross_net_mix(self, x_0):
-		"""Reference: RecBole - https://github.com/RUCAIBox/RecBole/blob/master/recbole/model/context_aware_recommender/dcnv2.py
+		r"""Reference: RecBole - https://github.com/RUCAIBox/RecBole/blob/master/recbole/model/context_aware_recommender/dcnv2.py
 		add MoE and nonlinear transformation in low-rank space
         .. math::
             x_{l+1} = \sum_{i=1}^K G_i(x_l)E_i(x_l)+x_l

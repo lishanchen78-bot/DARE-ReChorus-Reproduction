@@ -24,11 +24,39 @@ LAT_CSV_PATH = os.path.join(BASE_DIR, 'latency_results.csv')
 os.makedirs(OUT_DIR, exist_ok=True)
 
 
-def load_data():
-    df = pd.read_csv(CSV_PATH)
-    if os.path.exists(EXTRA_CSV_PATH):
-        df = pd.concat([df, pd.read_csv(EXTRA_CSV_PATH)], ignore_index=True)
-    lat_df = pd.read_csv(LAT_CSV_PATH) if os.path.exists(LAT_CSV_PATH) else None
+def load_data(rigorous_csv=None, extra_csv=None, latency_csv=None):
+    rig_path = os.path.abspath(rigorous_csv if rigorous_csv is not None else CSV_PATH)
+    if not os.path.exists(rig_path):
+        raise FileNotFoundError(f'Missing rigorous results CSV: {rig_path}')
+    df = pd.read_csv(rig_path)
+    print(f'[Input] rigorous_csv={rig_path} ({len(df)} rows)', flush=True)
+
+    if extra_csv is not None:
+        ext_path = os.path.abspath(extra_csv)
+        if not os.path.exists(ext_path):
+            raise FileNotFoundError(f'Explicitly specified extra_csv not found: {ext_path}')
+        ext_df = pd.read_csv(ext_path)
+        df = pd.concat([df, ext_df], ignore_index=True)
+        print(f'[Input] extra_csv={ext_path} ({len(ext_df)} rows)', flush=True)
+    elif os.path.exists(EXTRA_CSV_PATH):
+        ext_df = pd.read_csv(EXTRA_CSV_PATH)
+        df = pd.concat([df, ext_df], ignore_index=True)
+        print(f'[Input] extra_csv={EXTRA_CSV_PATH} ({len(ext_df)} rows)', flush=True)
+    else:
+        print(f'[Input] extra_csv=(default missing, skipped) {EXTRA_CSV_PATH}', flush=True)
+
+    lat_df = None
+    if latency_csv is not None:
+        lat_path = os.path.abspath(latency_csv)
+        if not os.path.exists(lat_path):
+            raise FileNotFoundError(f'Explicitly specified latency_csv not found: {lat_path}')
+        lat_df = pd.read_csv(lat_path)
+        print(f'[Input] latency_csv={lat_path} ({len(lat_df)} rows)', flush=True)
+    elif os.path.exists(LAT_CSV_PATH):
+        lat_df = pd.read_csv(LAT_CSV_PATH)
+        print(f'[Input] latency_csv={LAT_CSV_PATH} ({len(lat_df)} rows)', flush=True)
+    else:
+        print(f'[Input] latency_csv=(default missing, skipped) {LAT_CSV_PATH}', flush=True)
     return df, lat_df
 
 
@@ -65,7 +93,7 @@ def _load_latency_pair(lat_df, ds_name):
         return None, None
 
 
-def plot_main_comparison(df, datasets):
+def plot_main_comparison(df, datasets, out_dir=OUT_DIR):
     n = len(datasets)
     fig, axes = plt.subplots(1, n, figsize=(6.8 * n, 4.7), squeeze=False)
     w = 0.36
@@ -131,13 +159,13 @@ def plot_main_comparison(df, datasets):
         ax.legend(loc='lower right', fontsize=8.2, framealpha=0.92)
 
     fig.tight_layout()
-    out = os.path.join(OUT_DIR, 'fig2_main_comparison.png')
+    out = os.path.join(out_dir, 'fig2_main_comparison.png')
     fig.savefig(out, dpi=240)
     plt.close(fig)
-    print('Saved', out)
+    print(f'[Output] Saved {out}', flush=True)
 
 
-def plot_innovation_and_decay(df, datasets):
+def plot_innovation_and_decay(df, datasets, out_dir=OUT_DIR):
     if 'ML_1MCTR' not in datasets:
         print('Skip fig3: ML_1MCTR not selected.')
         return
@@ -187,13 +215,14 @@ def plot_innovation_and_decay(df, datasets):
     ax2.legend(loc='upper right', fontsize=8.8)
 
     fig.tight_layout()
-    out = os.path.join(OUT_DIR, 'fig3_innovation_decay.png')
+    out = os.path.join(out_dir, 'fig3_innovation_decay.png')
     fig.savefig(out, dpi=240)
     plt.close(fig)
-    print(f'Saved {out} (alpha_ml={alpha_ml:.3f}, alpha_md={alpha_md:.3f})')
+    md_msg = f'{alpha_md:.3f}' if not np.isnan(alpha_md) else 'N/A'
+    print(f'[Output] Saved {out} (alpha_ml={alpha_ml:.3f}, alpha_md={md_msg})', flush=True)
 
 
-def plot_efficiency_tradeoff(df, lat_df, datasets):
+def plot_efficiency_tradeoff(df, lat_df, datasets, out_dir=OUT_DIR):
     if lat_df is None:
         print('Skip fig5: latency_results.csv not found. Run: python analysis/efficiency.py')
         return
@@ -207,6 +236,8 @@ def plot_efficiency_tradeoff(df, lat_df, datasets):
         ax = axes[0, idx]
         sub = df[df['dataset'] == ds_name]
         d_lat, t_lat = _load_latency_pair(lat_df, ds_name)
+        drop_pct = (1.0 - d_lat[-1] / d_lat[0]) * 100.0
+        print(f'[Stats] fig5 {ds_name}: DARE 64/64->64/8 latency {d_lat[0]:.3f} -> {d_lat[-1]:.3f} ms (-{drop_pct:.2f}%)', flush=True)
         d_auc = [
             _safe_first(sub, 'main64', 'DARE'),
             _safe_first(sub, 'efficiency', 'DARE_r64_a32'),
@@ -222,7 +253,8 @@ def plot_efficiency_tradeoff(df, lat_df, datasets):
         ax.plot(d_lat, d_auc, marker='o', linewidth=2.2, markersize=7, color='#2ecc71', label='DARE (d_Repr=64, varying d_Att)')
         ax.plot(t_lat, t_auc, marker='s', linewidth=2.0, markersize=6.5, linestyle='--', color='#e74c3c', label='TWIN (shared d = 64, 32, 16, 8)')
         for lx, ly, dl in zip(d_lat, d_auc, d_labels):
-            ax.annotate(dl, (lx, ly), textcoords='offset points', xytext=(0, 7), ha='center', fontsize=8, color='#1b7837', fontweight='bold')
+            x_off = -6 if dl == 'd_Att=64' else 0
+            ax.annotate(dl, (lx, ly), textcoords='offset points', xytext=(x_off, 7), ha='center', fontsize=8, color='#1b7837', fontweight='bold')
         for lx, ly, dl in zip(t_lat, t_auc, ['64', '32', '16', '8']):
             ax.annotate(dl, (lx, ly), textcoords='offset points', xytext=(0, -13), ha='center', fontsize=8, color='#c0392b')
         ax.set_xlabel('GPU Inference Latency (ms / 1024-batch, L=200)')
@@ -232,15 +264,26 @@ def plot_efficiency_tradeoff(df, lat_df, datasets):
         ax.grid(True, linestyle='--', alpha=0.35)
         ax.legend(loc='upper right' if ds_name == 'ML_1MCTR' else 'lower right', fontsize=8.3)
         ax.set_ylim(0.775, 0.798) if ds_name == 'ML_1MCTR' else ax.set_ylim(0.654, 0.672)
+        all_x = d_lat + t_lat
+        ax.set_xlim(min(all_x) - 1.5, max(all_x) + 1.8)
+        badge_pos = (0.03, 0.05, 'left', 'bottom') if ds_name == 'ML_1MCTR' else (0.03, 0.95, 'left', 'top')
+        ax.text(
+            badge_pos[0], badge_pos[1],
+            f'Latency reduction (d_Att 64→8): {drop_pct:.2f}%',
+            transform=ax.transAxes, ha=badge_pos[2], va=badge_pos[3],
+            fontsize=8.0, fontweight='bold', color='#1b7837',
+            bbox=dict(boxstyle='round,pad=0.3', fc='#eafaf1', ec='#2ecc71', alpha=0.95),
+            zorder=5
+        )
 
     fig.tight_layout()
-    out = os.path.join(OUT_DIR, 'fig5_efficiency_tradeoff.png')
+    out = os.path.join(out_dir, 'fig5_efficiency_tradeoff.png')
     fig.savefig(out, dpi=240)
     plt.close(fig)
-    print('Saved', out)
+    print(f'[Output] Saved {out}', flush=True)
 
 
-def plot_sensitivity_k(df, datasets):
+def plot_sensitivity_k(df, datasets, out_dir=OUT_DIR):
     ks = [5, 10, 20, 50, 100]
     fig, axes = plt.subplots(1, len(datasets), figsize=(5.7 * len(datasets), 4.0), squeeze=False)
     for idx, ds_name in enumerate(datasets):
@@ -266,24 +309,40 @@ def plot_sensitivity_k(df, datasets):
         ax.legend(loc='lower right', fontsize=8.8)
 
     fig.tight_layout()
-    out = os.path.join(OUT_DIR, 'fig6_sensitivity_k.png')
+    out = os.path.join(out_dir, 'fig6_sensitivity_k.png')
     fig.savefig(out, dpi=240)
     plt.close(fig)
-    print('Saved', out)
+    print(f'[Output] Saved {out}', flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--datasets', type=str, default=None,
                         help='Comma-separated datasets, e.g. ML_1MCTR,MINDCTR (auto-detected from CSV if omitted).')
+    parser.add_argument('--rigorous_csv', type=str, default=None,
+                        help='Path to main experiment CSV (default: code/rigorous_results.csv).')
+    parser.add_argument('--extra_csv', type=str, default=None,
+                        help='Path to extra baselines CSV (default: code/extra_baselines_results.csv if present).')
+    parser.add_argument('--latency_csv', type=str, default=None,
+                        help='Path to GPU latency CSV (default: code/latency_results.csv if present).')
+    parser.add_argument('--out_dir', type=str, default=OUT_DIR,
+                        help='Output directory for generated PNGs (default: code/figures).')
     args = parser.parse_args()
-    df, lat_df = load_data()
+    out_dir = os.path.abspath(args.out_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    df, lat_df = load_data(args.rigorous_csv, args.extra_csv, args.latency_csv)
+    avail_ds = set(df['dataset'].unique())
     if args.datasets:
         ds_list = [x.strip() for x in args.datasets.split(',') if x.strip()]
+        missing_ds = [d for d in ds_list if d not in avail_ds]
+        if missing_ds:
+            raise ValueError(f'Requested dataset(s) {missing_ds} not found in loaded CSVs (available: {sorted(avail_ds)}).')
     else:
-        ds_list = [d for d in ('ML_1MCTR', 'MINDCTR') if d in set(df['dataset'].unique())]
-    print('Plotting for datasets:', ds_list)
-    plot_main_comparison(df, ds_list)
-    plot_innovation_and_decay(df, ds_list)
-    plot_efficiency_tradeoff(df, lat_df, ds_list)
-    plot_sensitivity_k(df, ds_list)
+        ds_list = [d for d in ('ML_1MCTR', 'MINDCTR') if d in avail_ds]
+    if not ds_list:
+        raise ValueError(f'No supported datasets found in loaded CSVs (available: {sorted(avail_ds)}).')
+    print(f'[Config] datasets={ds_list} | out_dir={out_dir}', flush=True)
+    plot_main_comparison(df, ds_list, out_dir=out_dir)
+    plot_innovation_and_decay(df, ds_list, out_dir=out_dir)
+    plot_efficiency_tradeoff(df, lat_df, ds_list, out_dir=out_dir)
+    plot_sensitivity_k(df, ds_list, out_dir=out_dir)

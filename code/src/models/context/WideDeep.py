@@ -2,7 +2,7 @@
 # @Author : Jiayu Li 
 # @Email  : jy-li20@mails.tsinghua.edu.cn
 
-""" WideDeep
+r""" WideDeep
 Reference:
   Wide {\&} Deep Learning for Recommender Systems, Cheng et al. 2016. The 1st workshop on deep learning for recommender systems.
 """

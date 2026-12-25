@@ -36,21 +36,53 @@ def _first(df, ds, suite, model, col='test_AUC'):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--rigorous_csv', type=str, default=None,
+                        help='Path to main experiment CSV (default: code/rigorous_results.csv).')
+    parser.add_argument('--extra_csv', type=str, default=None,
+                        help='Path to extra baselines CSV (default: code/extra_baselines_results.csv if present).')
     parser.add_argument('--ndcg_json', type=str, default=NDCG_JSON)
     parser.add_argument('--out_dir', type=str, default=OUT_DIR)
     args = parser.parse_args()
-    os.makedirs(args.out_dir, exist_ok=True)
+    out_dir = os.path.abspath(args.out_dir)
+    os.makedirs(out_dir, exist_ok=True)
 
-    df = pd.read_csv(RIG_CSV)
-    if os.path.exists(EXT_CSV):
-        df = pd.concat([df, pd.read_csv(EXT_CSV)], ignore_index=True)
+    rig_path = os.path.abspath(args.rigorous_csv if args.rigorous_csv is not None else RIG_CSV)
+    if not os.path.exists(rig_path):
+        raise FileNotFoundError(f'Missing rigorous results CSV: {rig_path}')
+    df = pd.read_csv(rig_path)
+    print(f'[Input] rigorous_csv={rig_path} ({len(df)} rows)', flush=True)
 
-    if not os.path.exists(args.ndcg_json):
+    if args.extra_csv is not None:
+        ext_path = os.path.abspath(args.extra_csv)
+        if not os.path.exists(ext_path):
+            raise FileNotFoundError(f'Explicitly specified extra_csv not found: {ext_path}')
+        ext_df = pd.read_csv(ext_path)
+        df = pd.concat([df, ext_df], ignore_index=True)
+        print(f'[Input] extra_csv={ext_path} ({len(ext_df)} rows)', flush=True)
+    elif os.path.exists(EXT_CSV):
+        ext_df = pd.read_csv(EXT_CSV)
+        df = pd.concat([df, ext_df], ignore_index=True)
+        print(f'[Input] extra_csv={EXT_CSV} ({len(ext_df)} rows)', flush=True)
+    else:
+        print(f'[Input] extra_csv=(default missing, skipped) {EXT_CSV}', flush=True)
+
+    ndcg_path = os.path.abspath(args.ndcg_json)
+    if not os.path.exists(ndcg_path):
         raise FileNotFoundError(
-            f'Missing {args.ndcg_json}. Run retrieval_ndcg.py with --save_json first.'
+            f'Missing {ndcg_path}. Run retrieval_ndcg.py with --save_json first.'
         )
-    with open(args.ndcg_json, 'r', encoding='utf-8') as f:
+    print(f'[Input] ndcg_json={ndcg_path}', flush=True)
+    with open(ndcg_path, 'r', encoding='utf-8') as f:
         ndcg = json.load(f)
+
+    avail_ds = set(df['dataset'].unique())
+    missing_ds = [d for d in ('ML_1MCTR', 'MINDCTR') if d not in avail_ds]
+    missing_ndcg = [k for k in ('ML_1MCTR_emb16', 'MINDCTR_emb16') if k not in ndcg]
+    if missing_ds or missing_ndcg:
+        raise ValueError(
+            'plot_radar_profile.py is a dual-dataset figure requiring both ML_1MCTR and MINDCTR. '
+            f'Missing CSV datasets: {missing_ds}; missing NDCG JSON keys: {missing_ndcg}.'
+        )
 
     # Radar models & strictly labeled axes
     r_models = ['DIN', 'TWIN', 'DARE', 'DARE_TI']
@@ -152,10 +184,10 @@ def main():
     ax2.spines['right'].set_visible(False)
 
     fig.tight_layout(w_pad=3.2)
-    out_path = os.path.join(args.out_dir, 'fig_radar_profile.png')
+    out_path = os.path.join(out_dir, 'fig_radar_profile.png')
     fig.savefig(out_path, dpi=240, bbox_inches='tight')
     plt.close(fig)
-    print('Saved', out_path)
+    print(f'[Output] Saved {out_path}', flush=True)
 
 
 if __name__ == '__main__':

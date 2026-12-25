@@ -22,21 +22,45 @@ DEFAULT_OUT = os.path.join(BASE_DIR, 'figures')
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--ndcg_json', type=str, default=DEFAULT_JSON)
+    parser.add_argument('--datasets', type=str, default=None,
+                        help='Comma-separated datasets to plot, e.g. ML_1MCTR (default: auto-detect from JSON).')
     parser.add_argument('--out_dir', type=str, default=DEFAULT_OUT)
     parser.add_argument('--emb_size', type=int, default=16)
     args = parser.parse_args()
-    os.makedirs(args.out_dir, exist_ok=True)
+    ndcg_path = os.path.abspath(args.ndcg_json)
+    out_dir = os.path.abspath(args.out_dir)
+    if not os.path.exists(ndcg_path):
+        raise FileNotFoundError(f'Missing NDCG JSON file: {ndcg_path}')
+    os.makedirs(out_dir, exist_ok=True)
+    print(f'[Input] ndcg_json={ndcg_path} | emb_size={args.emb_size}', flush=True)
 
-    with open(args.ndcg_json, 'r', encoding='utf-8') as f:
+    with open(ndcg_path, 'r', encoding='utf-8') as f:
         data = json.load(f)
 
-    panels = [
-        (f'ML_1MCTR_emb{args.emb_size}', f'(a) ML_1MCTR Retrieval NDCG@K (d={args.emb_size})'),
-        (f'MINDCTR_emb{args.emb_size}', f'(b) MINDCTR Retrieval NDCG@K (d={args.emb_size})'),
+    all_specs = [
+        ('ML_1MCTR', f'ML_1MCTR_emb{args.emb_size}', f'ML_1MCTR Retrieval NDCG@K (d={args.emb_size})'),
+        ('MINDCTR', f'MINDCTR_emb{args.emb_size}', f'MINDCTR Retrieval NDCG@K (d={args.emb_size})'),
     ]
-    panels = [(k, ttl) for k, ttl in panels if k in data]
+    if args.datasets is not None:
+        req = [x.strip() for x in args.datasets.split(',') if x.strip()]
+        if not req:
+            raise ValueError('--datasets was provided but contained no dataset names.')
+        spec_map = {ds: (k, ttl) for ds, k, ttl in all_specs}
+        panels = []
+        for ds in req:
+            if ds not in spec_map or spec_map[ds][0] not in data:
+                raise ValueError(
+                    f'Requested dataset "{ds}" (key={ds}_emb{args.emb_size}) not found in {ndcg_path} '
+                    f'(available keys: {sorted(data.keys())}).'
+                )
+            panels.append(spec_map[ds])
+    else:
+        panels = [(k, ttl) for _, k, ttl in all_specs if k in data]
     if not panels:
-        raise ValueError(f'No matching emb={args.emb_size} keys found in {args.ndcg_json}')
+        raise ValueError(f'No matching emb={args.emb_size} keys found in {ndcg_path}')
+    if len(panels) == 2:
+        panels = [(panels[0][0], f'(a) {panels[0][1]}'), (panels[1][0], f'(b) {panels[1][1]}')]
+    print(f'[Config] panels={[p[0] for p in panels]} | out_dir={out_dir}', flush=True)
 
     palette = [
         ('DARE-TI', 'DARE-TI (Ours)', '#1b7837', 'D', '-'),
@@ -66,10 +90,10 @@ def main():
     fig.legend(handles, labels, loc='lower center', ncol=len(labels),
                bbox_to_anchor=(0.5, -0.02), fontsize=8.8, frameon=True)
     fig.tight_layout(rect=[0, 0.08, 1, 1])
-    out_path = os.path.join(args.out_dir, 'fig4_retrieval_ndcg.png')
+    out_path = os.path.join(out_dir, 'fig4_retrieval_ndcg.png')
     fig.savefig(out_path, dpi=240, bbox_inches='tight')
     plt.close(fig)
-    print('Saved', out_path)
+    print(f'[Output] Saved {out_path}', flush=True)
 
 
 if __name__ == '__main__':

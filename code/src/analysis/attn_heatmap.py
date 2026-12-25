@@ -61,8 +61,9 @@ def compute_heatmaps(dataset_name='ML_1MCTR', emb_size=64, max_rel_pos=10, top_k
     ])
     args.device = device
     args.num_neg = 0
-    args.dropout = 0.0
-    args.l2 = 0.0
+    # Match run_rigorous_suite.py training config so MLP_Block layer indices align under strict=True
+    args.dropout = 0.2 if dataset_name == 'ML_1MCTR' else 0.0
+    args.l2 = 1e-4 if dataset_name == 'ML_1MCTR' else 1e-6
 
     corpus = ContextSeqReader(args)
     # Find category feature name

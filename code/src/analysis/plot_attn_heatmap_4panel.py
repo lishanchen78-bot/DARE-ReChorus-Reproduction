@@ -28,7 +28,7 @@ from analysis.retrieval_ndcg import estimate_gt_mi_table, pos_to_bucket
 from utils import utils
 
 
-def load_dare_variant(corpus, dataset_name, data_dir, emb_size, extra_cli, ckpt_path, device):
+def load_dare_variant(corpus, dataset_name, data_dir, emb_size, extra_cli, ckpt_path, device, dropout=None):
     p = argparse.ArgumentParser()
     p = ContextSeqReader.parse_data_args(p)
     p = DARECTR.parse_model_args(p)
@@ -40,10 +40,12 @@ def load_dare_variant(corpus, dataset_name, data_dir, emb_size, extra_cli, ckpt_
     a, _ = p.parse_known_args(cli)
     a.device = device
     a.num_neg = 0
-    a.dropout = 0.0
-    a.l2 = 0.0
+    # Match run_rigorous_suite.py training config so MLP_Block layer indices align under strict=True
+    a.dropout = (0.2 if dataset_name == 'ML_1MCTR' else 0.0) if dropout is None else float(dropout)
+    a.l2 = 1e-4 if dataset_name == 'ML_1MCTR' else 1e-6
     m = DARECTR(a, corpus).to(device)
-    m.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
+    state = torch.load(ckpt_path, map_location=device, weights_only=True)
+    m.load_state_dict(state, strict=True)
     m.eval()
     return m
 
@@ -53,6 +55,8 @@ def main():
     parser.add_argument('--dataset', type=str, default='MINDCTR')
     parser.add_argument('--emb_size', type=int, default=64)
     parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--dropout', type=float, default=None,
+                        help='Override MLP dropout used when constructing DARECTR (default: auto-match training config: 0.2 for ML_1MCTR, 0.0 for MINDCTR).')
     parser.add_argument('--max_rel_pos', type=int, default=10)
     parser.add_argument('--top_k_cats', type=int, default=8)
     parser.add_argument('--max_eval', type=int, default=20000)
@@ -63,17 +67,24 @@ def main():
     parser.add_argument('--out_dir', type=str,
                         default=os.path.abspath(os.path.join(SRC_DIR, '..', 'figures')))
     args = parser.parse_args()
-    os.makedirs(args.out_dir, exist_ok=True)
+    data_dir = os.path.abspath(args.data_dir)
+    ckpt_dir = os.path.abspath(args.ckpt_dir)
+    out_dir = os.path.abspath(args.out_dir)
+    resolved_dropout = (0.2 if args.dataset == 'ML_1MCTR' else 0.0) if args.dropout is None else float(args.dropout)
+    os.makedirs(out_dir, exist_ok=True)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    print(f'[Input] dataset={args.dataset}, emb_size={args.emb_size}, seed={args.seed}, '
+          f'dropout={resolved_dropout}, data_dir={data_dir}, ckpt_dir={ckpt_dir}', flush=True)
 
-    pkl = os.path.join(args.data_dir, args.dataset, 'ContextSeqReader_context101.pkl')
+    pkl = os.path.join(data_dir, args.dataset, 'ContextSeqReader_context101.pkl')
     if os.path.exists(pkl):
+        print(f'[Input] Loading cached corpus: {pkl}', flush=True)
         with open(pkl, 'rb') as f:
             corpus = pickle.load(f)
     else:
         p = argparse.ArgumentParser()
         p = ContextSeqReader.parse_data_args(p)
-        ca, _ = p.parse_known_args(['--dataset', args.dataset, '--path', args.data_dir])
+        ca, _ = p.parse_known_args(['--dataset', args.dataset, '--path', data_dir])
         ca.include_item_features = 1
         ca.include_situation_features = 1
         ca.include_user_features = 0
@@ -86,17 +97,18 @@ def main():
 
     ckpts = {
         'TWIN': (['--decouple', '0', '--time_interval_mode', '0'],
-                 os.path.join(args.ckpt_dir, f'{args.dataset}__main{args.emb_size}__TWIN__emb{args.emb_size}__s{args.seed}.pt')),
+                 os.path.join(ckpt_dir, f'{args.dataset}__main{args.emb_size}__TWIN__emb{args.emb_size}__s{args.seed}.pt')),
         'DARE': (['--decouple', '1', '--time_interval_mode', '0'],
-                 os.path.join(args.ckpt_dir, f'{args.dataset}__main{args.emb_size}__DARE__emb{args.emb_size}__s{args.seed}.pt')),
+                 os.path.join(ckpt_dir, f'{args.dataset}__main{args.emb_size}__DARE__emb{args.emb_size}__s{args.seed}.pt')),
         'DARE-TI': (['--decouple', '1', '--time_interval_mode', '1'],
-                    os.path.join(args.ckpt_dir, f'{args.dataset}__main{args.emb_size}__DARE_TI__emb{args.emb_size}__s{args.seed}.pt')),
+                    os.path.join(ckpt_dir, f'{args.dataset}__main{args.emb_size}__DARE_TI__emb{args.emb_size}__s{args.seed}.pt')),
     }
     models = {}
     for label, (cli, path) in ckpts.items():
         if not os.path.exists(path):
             raise FileNotFoundError(f'Missing checkpoint for {label}: {path}')
-        models[label] = load_dare_variant(corpus, args.dataset, args.data_dir, args.emb_size, cli, path, device)
+        print(f'[Input] Loading {label} checkpoint (strict=True, dropout={resolved_dropout}): {path}', flush=True)
+        models[label] = load_dare_variant(corpus, args.dataset, data_dir, args.emb_size, cli, path, device, dropout=resolved_dropout)
 
     ds = DARECTR.Dataset(models['DARE'], corpus, 'test')
     ds.model = models['DARE']
@@ -191,10 +203,10 @@ def main():
     axes[0].set_yticklabels([f'{c}*' if c == target_c else str(c) for c in top_cats])
     fig.colorbar(im, ax=axes, shrink=0.88, pad=0.015, label='Normalized Attention / MI Score')
 
-    out_path = os.path.join(args.out_dir, 'fig_attn_heatmap_4panel.png')
+    out_path = os.path.join(out_dir, 'fig_attn_heatmap_4panel.png')
     fig.savefig(out_path, dpi=240)
     plt.close(fig)
-    print(f'Saved {out_path} (target_cat={target_c}, n_samples={int(sel.sum())})')
+    print(f'[Output] Saved {out_path} (dataset={args.dataset}, target_cat={target_c}, n_samples={int(sel.sum())})')
 
 
 if __name__ == '__main__':

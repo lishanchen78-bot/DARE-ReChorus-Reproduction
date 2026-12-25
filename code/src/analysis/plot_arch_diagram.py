@@ -41,26 +41,98 @@ def arrow(ax, x1, y1, x2, y2, col='#2c3e50', ls='-', lw=1.35, rad=0.0):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--rigorous_csv', type=str, default=None,
+                        help='Path to main experiment CSV (default: code/rigorous_results.csv if present).')
+    parser.add_argument('--latency_csv', type=str, default=None,
+                        help='Path to GPU latency CSV (default: code/latency_results.csv if present).')
+    parser.add_argument('--datasets', type=str, default=None,
+                        help='Comma-separated datasets to display stats for (default: auto-detected from loaded CSVs).')
     parser.add_argument('--out_dir', type=str, default=OUT_DIR)
     args = parser.parse_args()
-    os.makedirs(args.out_dir, exist_ok=True)
+    out_dir = os.path.abspath(args.out_dir)
+    os.makedirs(out_dir, exist_ok=True)
 
-    rig = pd.read_csv(RIG_CSV) if os.path.exists(RIG_CSV) else None
-    lat = pd.read_csv(LAT_CSV) if os.path.exists(LAT_CSV) else None
+    rig = None
+    if args.rigorous_csv is not None:
+        rig_path = os.path.abspath(args.rigorous_csv)
+        if not os.path.exists(rig_path):
+            raise FileNotFoundError(f'Explicitly specified rigorous_csv not found: {rig_path}')
+        rig = pd.read_csv(rig_path)
+        print(f'[Input] rigorous_csv={rig_path} ({len(rig)} rows)', flush=True)
+    elif os.path.exists(RIG_CSV):
+        rig = pd.read_csv(RIG_CSV)
+        print(f'[Input] rigorous_csv={RIG_CSV} ({len(rig)} rows)', flush=True)
+    else:
+        print(f'[Input] rigorous_csv=(default missing, skipped) {RIG_CSV}', flush=True)
 
-    alpha_ml = float(rig[(rig['dataset'] == 'ML_1MCTR') & (rig['suite'] == 'main16') & (rig['model'] == 'DARE_TI')]['ti_alpha'].mean()) if rig is not None else float('nan')
-    alpha_md = float(rig[(rig['dataset'] == 'MINDCTR') & (rig['suite'] == 'main16') & (rig['model'] == 'DARE_TI')]['ti_alpha'].mean()) if rig is not None else float('nan')
+    lat = None
+    if args.latency_csv is not None:
+        lat_path = os.path.abspath(args.latency_csv)
+        if not os.path.exists(lat_path):
+            raise FileNotFoundError(f'Explicitly specified latency_csv not found: {lat_path}')
+        lat = pd.read_csv(lat_path)
+        print(f'[Input] latency_csv={lat_path} ({len(lat)} rows)', flush=True)
+    elif os.path.exists(LAT_CSV):
+        lat = pd.read_csv(LAT_CSV)
+        print(f'[Input] latency_csv={LAT_CSV} ({len(lat)} rows)', flush=True)
+    else:
+        print(f'[Input] latency_csv=(default missing, skipped) {LAT_CSV}', flush=True)
 
-    spd_str = 'Asymmetric d_Att << d_Repr'
-    if lat is not None:
-        s_ml = lat[lat['dataset'] == 'ML_1MCTR']
-        s_md = lat[lat['dataset'] == 'MINDCTR']
-        if len(s_ml) and len(s_md):
-            ml_64 = float(s_ml[s_ml['config'] == 'DARE_64_64']['latency_ms'].iloc[0])
-            ml_8 = float(s_ml[s_ml['config'] == 'DARE_64_8']['latency_ms'].iloc[0])
-            md_64 = float(s_md[s_md['config'] == 'DARE_64_64']['latency_ms'].iloc[0])
-            md_8 = float(s_md[s_md['config'] == 'DARE_64_8']['latency_ms'].iloc[0])
-            spd_str = f'{(1 - ml_8/ml_64)*100:.1f}%–{(1 - md_8/md_64)*100:.1f}% Speedup @ d_Att=8'
+    avail_ds = set()
+    if rig is not None and 'dataset' in rig.columns:
+        avail_ds |= set(rig['dataset'].unique())
+    if lat is not None and 'dataset' in lat.columns:
+        avail_ds |= set(lat['dataset'].unique())
+    if args.datasets:
+        ds_list = [x.strip() for x in args.datasets.split(',') if x.strip()]
+        if not ds_list:
+            raise ValueError('--datasets was provided but contained no dataset names.')
+        missing_ds = [d for d in ds_list if avail_ds and d not in avail_ds]
+        if missing_ds:
+            raise ValueError(f'Requested dataset(s) {missing_ds} not found in loaded CSVs (available: {sorted(avail_ds)}).')
+    else:
+        ds_list = [d for d in ('ML_1MCTR', 'MINDCTR') if d in avail_ds]
+    print(f'[Config] datasets={ds_list} | out_dir={out_dir}', flush=True)
+
+    alpha_parts = []
+    alpha_log = []
+    if rig is not None:
+        if 'ML_1MCTR' in ds_list:
+            s = rig[(rig['dataset'] == 'ML_1MCTR') & (rig['suite'] == 'main16') & (rig['model'] == 'DARE_TI')]['ti_alpha']
+            if len(s) > 0:
+                a_ml = float(s.mean())
+                alpha_parts.append(f'ML α={a_ml:.3f}')
+                alpha_log.append(f'alpha_ml={a_ml:.3f}')
+        if 'MINDCTR' in ds_list:
+            s = rig[(rig['dataset'] == 'MINDCTR') & (rig['suite'] == 'main16') & (rig['model'] == 'DARE_TI')]['ti_alpha']
+            if len(s) > 0:
+                a_md = float(s.mean())
+                alpha_parts.append(f'MIND α={a_md:.3f}')
+                alpha_log.append(f'alpha_md={a_md:.3f}')
+    alpha_str = ' | '.join(alpha_parts) if alpha_parts else 'Learned Decay α'
+
+    def _drop_pct(ds_name):
+        if lat is None or ds_name not in ds_list:
+            return None
+        sub = lat[lat['dataset'] == ds_name]
+        r64 = sub[sub['config'] == 'DARE_64_64']['latency_ms']
+        r8 = sub[sub['config'] == 'DARE_64_8']['latency_ms']
+        if len(r64) == 0 or len(r8) == 0:
+            return None
+        v64, v8 = float(r64.iloc[0]), float(r8.iloc[0])
+        return (1.0 - v8 / v64) * 100.0 if v64 > 0 else None
+
+    ml_drop = _drop_pct('ML_1MCTR')
+    md_drop = _drop_pct('MINDCTR')
+    if ml_drop is not None and md_drop is not None:
+        spd_str = f'Lat. reduction {ml_drop:.1f}%–{md_drop:.1f}% @ d_Att=8'
+    elif ml_drop is not None:
+        spd_str = f'ML lat. reduction {ml_drop:.1f}% @ d_Att=8'
+    elif md_drop is not None:
+        spd_str = f'MIND lat. reduction {md_drop:.1f}% @ d_Att=8'
+    else:
+        spd_str = 'Asymmetric d_Att << d_Repr'
+    print(f'[Stats] {", ".join(alpha_log) if alpha_log else "alpha=N/A"} | {spd_str}', flush=True)
 
     fig, axes = plt.subplots(1, 3, figsize=(14.4, 5.2))
     for ax in axes:
@@ -106,7 +178,7 @@ def main():
     box(ax, 0.53, 0.72, 0.41, 0.11, 'Main MLP -> L_main', 'Total: L_main + L_aux', '#eafaf1', '#1e8449', title_col='#145a32')
     box(ax, 0.06, 0.49, 0.41, 0.14, 'Attention GSU', 'Semantic + Rel-Pos\nTop-K + Full Softmax', '#ebf5fb', '#2980b9', title_col='#1b4f72')
     box(ax, 0.53, 0.49, 0.41, 0.14, 'Repr. ESU', 'Top-K Weights × E_Repr\n+ TR + MeanPool', '#eafaf1', '#1e8449', title_col='#145a32')
-    box(ax, 0.06, 0.07, 0.41, 0.14, 'E_Att (d_Att <= d_Repr)', spd_str, '#d6eaf8', '#2471a3', title_col='#1b4f72')
+    box(ax, 0.06, 0.07, 0.41, 0.14, 'E_Att (d_Att <= d_Repr)', spd_str, '#d6eaf8', '#2471a3', title_col='#1b4f72', sub_fs=6.0)
     box(ax, 0.53, 0.07, 0.41, 0.14, 'E_Repr (d_Repr = 64)', 'High-Capacity Semantics', '#d5f5e3', '#1e8449', title_col='#145a32')
     ax.plot([0.50, 0.50], [0.06, 0.45], ls=':', color='#95a5a6', lw=1.2)
     ax.text(0.50, 0.34, 'Decoupled', ha='center', va='center', fontsize=7.0,
@@ -130,7 +202,7 @@ def main():
     box(ax, 0.53, 0.72, 0.41, 0.11, 'Main MLP -> L_main', 'CTR Prediction', '#eafaf1', '#1e8449', title_col='#145a32')
     box(ax, 0.06, 0.49, 0.41, 0.14, 'Time-Aware Score s_i^TI', 's_i + Δt-Bucket Dot\n- softplus(θ_α)·ln(1+Δt_h)', '#fdebd0', '#d35400', title_col='#a04000', sub_fs=6.4)
     box(ax, 0.53, 0.49, 0.41, 0.14, 'Repr. ESU', 'Clean E_Repr Aggregation\n(Zero Time Noise)', '#eafaf1', '#1e8449', title_col='#145a32')
-    box(ax, 0.06, 0.27, 0.41, 0.13, 'Physical Δt (in sec)', f'32 Log-Time Buckets\nML α={alpha_ml:.2f} | MIND α={alpha_md:.2f}', '#fef5e7', '#d35400', title_col='#a04000', sub_fs=6.6)
+    box(ax, 0.06, 0.27, 0.41, 0.13, 'Physical Δt (in sec)', f'32 Log-Time Buckets\n{alpha_str}', '#fef5e7', '#d35400', title_col='#a04000', sub_fs=6.2)
     box(ax, 0.06, 0.07, 0.41, 0.13, 'E_Att + E_Att^Δt + θ_α', 'Time Prior Solely in Att', '#fad7a0', '#ca6f1e', title_col='#7e5109')
     box(ax, 0.53, 0.07, 0.41, 0.13, 'Untouched E_Repr', 'Preserves Semantic Disc.', '#d5f5e3', '#1e8449', title_col='#145a32')
     arrow(ax, 0.26, 0.20, 0.26, 0.27, '#d35400')
@@ -141,10 +213,10 @@ def main():
     arrow(ax, 0.74, 0.63, 0.74, 0.72, '#1e8449')
 
     fig.tight_layout(rect=[0, 0, 1, 0.94])
-    out_path = os.path.join(args.out_dir, 'fig_arch_dare_ti.png')
+    out_path = os.path.join(out_dir, 'fig_arch_dare_ti.png')
     fig.savefig(out_path, dpi=240, bbox_inches='tight')
     plt.close(fig)
-    print(f'Saved {out_path} (alpha_ml={alpha_ml:.3f}, alpha_md={alpha_md:.3f}, {spd_str})')
+    print(f'[Output] Saved {out_path} ({", ".join(alpha_log) if alpha_log else "alpha=N/A"}, {spd_str})', flush=True)
 
 
 if __name__ == '__main__':
