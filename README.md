@@ -28,7 +28,7 @@
 3. **内置 `ETA / SDIM` 深度源码审计与退化根因定位**：
    - 修复右填充掩码反转、`SDIM`（忽略 `mask_long`、`F.embedding_bag` 误用 `cumsum` 结束偏移导致 CPU 崩溃且 CUDA 静默错位）与 `ETA`（`reuse_hash=0` 维度崩溃、`-hash_bits` 掩码泄露、桶编号差非汉明距离）后，在随库默认 `Adam + l2=1e-4` 口径下 `SDIM` 在 `ML_1MCTR` 上由 `0.5152 / 0.5123` 升至 `0.6325 ± 0.0060 / 0.6136`（`+11.74 / +10.13 pp`），但 **`ETA` 在 4 组 `ML_1MCTR` 配置上仍退化为单值常量预测（`AUC=0.5000`, `uniq=1`, 权重约 `1e-34`）**。
    - **退化根因（对照实验已证实）**：`BaseModel.init_weights` 将嵌入与 `W_q/W_k/W_v/W_o`、DNN 均初始化为 `N(0, 0.01)`，使 `ETA` 首步数据梯度（`g_item=1.87e-10`, `g_wq=4.80e-17`）远小于 `Adam` 耦合 L2 正则项 `l2·p`（`l2=1e-4` 时约 `3.9e-6`，高出 1.2万～657亿倍；`l2=1e-6` 时仍高出 210 倍），参数被自适应归一化后的正则更新指数级压零；**`SDIM` 的 `short_attention.W_q/W_o` 同样坍缩至 `~1e-13`**，仅靠无投影的 LSH `embedding_bag` 长分支逃逸。
-   - **独立候选复验（不覆盖随库原 CSV）**：改用解耦权重衰减 `--optimizer AdamW`（保留 `l2=1e-4` 与原模型结构不变）后，`ML_1MCTR` 上 **`ETA` 恢复至 `0.7280 ± 0.0014`（`d=16`）/ `0.7265`（`d=64`）**（`uniq=5,177–5,179/5,180`, `s_nz=1.0, l_nz=1.0`），**`SDIM` 进一步升至 `0.7257 ± 0.0051`（`d=16`）/ `0.7258`（`d=64`）**（`s_nz=1.0`），且仍低于 `DIN/DARE`（`~0.787`），印证上游 DNN 遗漏目标物品与用户/上下文嵌入仍限制上限。详见第 5、6 节。
+   - **AdamW 候选复验**（第 5 节步骤 ⑤）：在 `ML_1MCTR` 上保持模型结构和 `l2=1e-4` 不变，使用 `--optimizer AdamW` 后，`d=16` 的测试 AUC 提升至 `ETA 0.7284 ± 0.0022`、`SDIM 0.7249 ± 0.0038`，仍低于同维度的 DIN 和 DARE。第 6 节列出两种维度的结果。随库主表保留原 Adam 基线。
 4. **效率权衡（`code/latency_results.csv`，RTX 4050 纯净单批 `B=1024, L=200`）**：固定 $d_{\text{Repr}}=64$ 将 $d_{\text{Att}}$ 从 64 压至 32、16、8 时，`ML_1MCTR` 延迟 `23.82 → 19.27 (-19.1%) → 17.35 (-27.2%) → 16.30 ms (-31.6%)`，`MINDCTR` 延迟 `24.02 → 19.27 (-19.8%) → 17.67 (-26.4%) → 16.09 ms (-33.0%)`。
 
 ---
@@ -79,7 +79,7 @@ pip install torch==2.9.1+cu126 --index-url https://download.pytorch.org/whl/cu12
 pip install -r code/requirements.txt
 ```
 
-**已验证依赖版本**（Windows 11 / RTX 4050 Laptop GPU 驱动 `616.56` / Python `3.12.8`）：`torch==2.9.1+cu126`、`numpy==2.5.5`、`pandas==3.1.2`、`scikit-learn==1.10.0`、`scipy==1.18.1`、`matplotlib==3.11.2`、`tqdm==4.70.2`、`pyyaml==6.0.5`（`code/requirements.txt` 保持宽松下界以兼容不同平台）。
+**已验证依赖版本**（Windows 11 / RTX 4050 Laptop GPU 驱动 `616.56` / Python `3.12.8`）：`torch==2.9.1+cu126`、`numpy==2.5.5`、`pandas==3.1.2`、`scikit-learn==1.10.0`、`scipy==1.18.1`、`matplotlib==3.11.2`、`tqdm==4.70.2`、`pyyaml==6.0.5`、`certifi==2026.11.20`（`code/requirements.txt` 保持宽松下界以兼容不同平台）。
 
 ---
 
@@ -96,7 +96,8 @@ python code/scripts/build_ml1mctr.py
 #       items 3125, genres 297
 ```
 
-- **TLS 证书提示**：`download_ml1m.py` 始终启用 HTTPS 证书校验（若设置了 `SSL_CERT_FILE`/`SSL_CERT_DIR` 则使用指定 CA；未设置且已安装 `certifi` 时使用 `certifi` CA）。若所在网络因 `files.grouplens.org` 证书链不完整而报错，请手动下载 `ml-1m.zip` 至 `code/scripts/ml-1m.zip` 并核对本地观察到的校验值（`5,917,549` 字节，`SHA-256: a6898adb50b9ca05aa231689da44c217cb524e7ebd39d264c56e2832f2c54e20`）。
+- **HTTPS 下载**：第 3 节安装的 `code/requirements.txt` 已包含 `certifi`。未设置 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 时，下载脚本默认使用 `certifi` 的 CA 证书包。旧环境遇到 `CERTIFICATE_VERIFY_FAILED` 时，先在当前虚拟环境运行 `python -m pip install --upgrade certifi`，再重试 `python code/scripts/download_ml1m.py`。
+- 若网络需要自定义 CA，请通过 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 指定受信任的证书，保持 HTTPS 校验开启。也可通过 [GroupLens 官方链接](https://files.grouplens.org/datasets/movielens/ml-1m.zip) 手动下载到 `code/scripts/ml-1m.zip`。先核对本地参考值（`5,917,549` 字节，SHA-256 `a6898adb50b9ca05aa231689da44c217cb524e7ebd39d264c56e2832f2c54e20`），一致后再运行下载脚本解压。
 - **`ML_1MCTR` 本地校验值**（与本地参考副本 `ReChorus/data/ML_1MCTR` 逐字节 MD5 一致；外部独立官方归档哈希尚待单独核验）：
   - `train.csv`（`39,884,284` B）：`MD5 bd9f90192498513327705fac547b95de` / `SHA-256 e1a4c67b8d84c22a1809d5928cceccc7bc93f204a6d787153f0b1c5900ea4c59`
   - `dev.csv`（`213,663` B）：`MD5 c43859a7793625478a355f3aff1040dd` / `SHA-256 0c2a7730881b15c390244ed3c601e25e5c892c69d5b1f5be8edfefe58cc52877`
@@ -203,11 +204,22 @@ python run_extra_baselines.py --datasets ML_1MCTR --models ETA,SDIM --optimizer 
 | **DARE-TI（改进-200，已修复）** | 0.7856 ± 0.0020 | **0.7913** | 0.6642 ± 0.0056 | 0.6647 |
 | **DARE (64/16)（非对称）** | — | 0.7852 | — | 0.6686 |
 
-> 注：带 `*` 项在 `MINDCTR` 上仅运行 `seed=0`。带 `†` 项为原随库 `Adam` 耦合 L2 口径下的审计基线：`ETA` 的 4 组 `ML_1MCTR` 模型与 3 组 `MINDCTR d=16` 模型均为单值常量预测退化基线（权重约 `1e-34`），`SDIM` 的 `short_attention` 亦因耦合 L2 坍缩至 `~1e-13`。独立改用 `--optimizer AdamW`（保留 `l2=1e-4`）复验 `ML_1MCTR` 后，`ETA` 为 `0.7280 ± 0.0014`（`d=16`）/ `0.7265`（`d=64`），`SDIM` 为 `0.7257 ± 0.0051`（`d=16`）/ `0.7258`（`d=64`），但上游 ReChorus `dnn` 仍遗漏目标物品与用户/上下文嵌入，均仅作诊断对照记录。`TWIN-TI` / `DARE-TI` 在 `MINDCTR` 均为修复 1000× 时间单位后的最新重跑结果。
+> 注：带 `*` 项在 `MINDCTR` 上仅运行 `seed=0`。带 `†` 项为原随库 `Adam` 耦合 L2 口径下的审计基线：`ETA` 的 4 组 `ML_1MCTR` 模型与 3 组 `MINDCTR d=16` 模型均为单值常量预测退化基线（权重约 `1e-34`），`SDIM` 的 `short_attention` 亦因耦合 L2 坍缩至 `~1e-13`。`TWIN-TI` / `DARE-TI` 在 `MINDCTR` 均为修复 1000× 时间单位后的最新重跑结果。
 
 <p align="center">
   <img src="code/figures/fig2_main_comparison.png" alt="Main Comparison on ML_1MCTR and MINDCTR" width="96%"/>
 </p>
+
+### ETA 和 SDIM 的 AdamW 候选结果
+
+第 5 节步骤 ⑤ 使用 `run_extra_baselines.py` 在 `ML_1MCTR` 上运行 8 组配置。下表按本节的舍入规则汇总 `../extra_baselines_adamw_rerun.csv`（相对脚本目录）中的 `test_AUC`。该文件由命令生成，不覆盖随库 Adam 结果。
+
+| 模型 | d=16，种子 0、1、2 的均值 ± 样本标准差 | d=64，种子 0 |
+|---|---:|---:|
+| ETA | 0.7284 ± 0.0022 | 0.7291 |
+| SDIM | 0.7249 ± 0.0038 | 0.7235 |
+
+早期独立诊断脚本使用不同的训练循环。这里统一报告公开命令的结果。上游 ReChorus 的 `dnn` 仍遗漏目标物品与用户/上下文嵌入，因此这两项仅作诊断对照。
 
 ---
 
